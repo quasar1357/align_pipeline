@@ -10,7 +10,9 @@ import numpy as np
 import polars as pl
 import yaml
 from align_toolbox.foundation.file_handling import read_filemap, write_filemap
-from align_toolbox.foundation.image_handling import get_acquisition_date
+from align_toolbox.foundation import image_io
+# imported by name so tests can monkeypatch utils.get_acquisition_date
+from align_toolbox.foundation.image_io import get_acquisition_date
 from joblib import Parallel, delayed, parallel_config
 
 from align_pipeline.options import fill_global_defaults
@@ -90,8 +92,12 @@ def get_experiment_subdirs(config):
     experiment_dir = config["experiment_dir"]
     raw_dir = config["raw_dir_name"]
     raw_subdir = os.path.join(experiment_dir, raw_dir)
+    # zarr stores are directories too, but they hold images, not a subdir.
     subdirs = [
-        f for f in os.listdir(raw_subdir) if os.path.isdir(os.path.join(raw_subdir, f))
+        f
+        for f in os.listdir(raw_subdir)
+        if os.path.isdir(os.path.join(raw_subdir, f))
+        and not f.endswith(image_io.ZARR_SUFFIX)
     ]
     return sorted(subdirs)
 
@@ -280,12 +286,13 @@ def process_input_output_files(input_files, output_dir, rerun):
         return None, None
 
     try:
-        output_file = os.path.join(output_dir, os.path.basename(input_files[0].strip()))
+        # TIFF: same file name in output_dir; zarr: same time point of a same-named store.
+        output_file = image_io.output_ref(input_files[0], output_dir)
     except Exception as e:
         print(f"Raised exception {e} for files {input_files}")
         return None, None
 
-    if rerun or not os.path.exists(output_file):
+    if rerun or not image_io.exists(output_file):
         return input_files, output_file
     else:
         return None, None

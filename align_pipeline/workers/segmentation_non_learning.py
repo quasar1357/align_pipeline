@@ -2,13 +2,12 @@ import logging
 import os
 
 import numpy as np
-from align_toolbox.foundation.image_handling import check_if_stack, read_tiff_file
+from align_toolbox.foundation import image_io
 from align_toolbox.segmentation.segmentation_tools import (
     get_segmentation_function,
     segment_image,
 )
 from joblib import Parallel, delayed, parallel_config
-from tifffile import imwrite
 
 from align_pipeline import utils
 
@@ -26,7 +25,7 @@ def segment_and_save(
 ):
     """Segment image and save to output_path."""
     try:
-        image = read_tiff_file(image_path, channels_to_keep=channels).squeeze()
+        image = image_io.read_image(image_path, channels_to_keep=channels).squeeze()
         if not is_stack:
             mask = segment_image(
                 image,
@@ -62,7 +61,7 @@ def segment_and_save(
 
             metadata = {"axes": axes}
 
-        imwrite(
+        image_io.write_image(
             output_path,
             mask.astype(np.uint8),
             compression="zlib",
@@ -83,7 +82,7 @@ def main(input_pickle, output_pickle, block_config, n_jobs):
     segmentation_channels = block_config["segmentation_channels"]
     segmentation_method = block_config["segmentation_method"]
 
-    is_stack, (z_dim, t_dim) = check_if_stack(
+    is_stack, (z_dim, t_dim) = image_io.check_if_stack(
         input_files[0][0], channels_to_keep=segmentation_channels
     )
 

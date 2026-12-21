@@ -8,14 +8,12 @@ import align_toolbox  # noqa: E402
 import cv2  # noqa: E402
 import numpy as np  # noqa: E402
 from align_toolbox.foundation import binary_image  # noqa: E402
-from align_toolbox.foundation import image_handling  # noqa: E402
-from align_toolbox.foundation.image_handling import check_if_stack  # noqa: E402
+from align_toolbox.foundation import image_io  # noqa: E402
 from align_toolbox.straightening import Warper  # noqa: E402
 from joblib import Parallel  # noqa: E402
 from joblib import delayed  # noqa: E402
 from joblib import parallel_config  # noqa: E402
 from scipy.ndimage import binary_fill_holes  # noqa: E402
-from tifffile import imwrite  # noqa: E402
 
 from align_pipeline import utils  # noqa: E402
 
@@ -125,7 +123,7 @@ def straighten_and_save(
         else:
             channel_to_allign = None
 
-        mask = image_handling.read_tiff_file(mask_path)
+        mask = image_io.read_image(mask_path)
         mask = mask_preprocessing(mask)
 
         if source_image_path == mask_path:
@@ -176,7 +174,7 @@ def straighten_and_save(
         straightened_image = np.zeros((n_channels, 128, 128)).astype(np.uint8).squeeze()
 
     if straightened_image.ndim == 2:
-        imwrite(
+        image_io.write_image(
             output_path,
             straightened_image,
             imagej=True,
@@ -185,7 +183,7 @@ def straighten_and_save(
         )
 
     elif straightened_image.ndim == 3:
-        imwrite(
+        image_io.write_image(
             output_path,
             straightened_image,
             imagej=True,
@@ -193,7 +191,7 @@ def straighten_and_save(
             metadata={"axes": "ZYX"},
         )
     else:
-        imwrite(
+        image_io.write_image(
             output_path,
             straightened_image,
             imagej=True,
@@ -311,20 +309,20 @@ def get_image(
         return mask
 
     if is_stack:
-        full_image = image_handling.read_tiff_file(source_image_path)
+        full_image = image_io.read_image(source_image_path)
         return {
             "allign": full_image[:, channel_to_allign, ...].squeeze(),
             "straighten": full_image[:, source_image_channels, ...].squeeze(),
         }
     else:
-        return image_handling.read_tiff_file(
+        return image_io.read_image(
             source_image_path, channels_to_keep=source_image_channels
         )
 
 
 def get_alignment_image(alignment_image_path, alignment_channel):
     """Read the stack used to register planes, keeping a single channel."""
-    image = image_handling.read_tiff_file(alignment_image_path)
+    image = image_io.read_image(alignment_image_path)
     if alignment_channel is not None:
         image = image[:, alignment_channel, ...]
     return image.squeeze()
@@ -404,7 +402,7 @@ def main(input_pickle, output_pickle, block_config, n_jobs):
     alignment_files = [f.get("alignment_image_path") for f in input_files]
     os.makedirs(os.path.dirname(output_files[0]), exist_ok=True)
 
-    is_stack, (z_dim, t_dim) = check_if_stack(
+    is_stack, (z_dim, t_dim) = image_io.check_if_stack(
         source_files[0], channels_to_keep=block_config["straightening_source"][1]
     )
     assert not (

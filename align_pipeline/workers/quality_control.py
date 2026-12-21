@@ -5,7 +5,8 @@ import pandas as pd
 import polars as pl
 import xgboost as xgb
 from align_toolbox.classification.qc_tools import compute_qc_features
-from align_toolbox.foundation.file_handling import extract_time_point, write_filemap
+from align_toolbox.foundation import image_io
+from align_toolbox.foundation.file_handling import write_filemap
 from joblib import Parallel, delayed, load
 
 from align_pipeline import utils
@@ -177,7 +178,7 @@ def main(input_pickle, output_file, block_config, config, filemap, n_jobs=-1):
     rows = []
     for i, path in enumerate(input_masks):
         try:
-            time_point = extract_time_point(path, time_regex, point_regex)
+            time_point = image_io.get_time_point(path, time_regex, point_regex)
             rows.append(
                 {
                     "Time": time_point[0],

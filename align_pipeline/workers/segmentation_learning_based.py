@@ -16,10 +16,9 @@ from align_toolbox.deep_learning.utils.dataset import (
     SegmentationPredictionDataset,
     StackPredictionDataset,
 )
-from align_toolbox.foundation import image_handling
+from align_toolbox.foundation import image_handling, image_io
 from cv2 import resize
 from joblib import Parallel, delayed, parallel_config
-from tifffile import imwrite
 from torch.utils.data import DataLoader
 
 from align_pipeline import utils
@@ -36,7 +35,7 @@ def prefetch_images_cellpose(input_files, output_files, channels, prefetch=8):
         try:
             for input_file, output_path in zip(input_files, output_files):
                 try:
-                    image = image_handling.read_tiff_file(
+                    image = image_io.read_image(
                         input_file[0], channels_to_keep=channels
                     )
                 except ValueError as e:
@@ -121,7 +120,7 @@ def predict_batch(model, images, image_shapes, device, n_classes, scale_factor):
 
 def save_prediction(prediction, output_path, z_dim=None, t_dim=None):
     if z_dim is None or t_dim is None:
-        imwrite(output_path, prediction, compression="zlib")
+        image_io.write_image(output_path, prediction, compression="zlib")
     else:
         if t_dim > 1 and z_dim > 1:
             axes = "TZYX"
@@ -133,7 +132,7 @@ def save_prediction(prediction, output_path, z_dim=None, t_dim=None):
             axes = "ZYX"  # Default to Z-stack
 
         metadata = {"axes": axes}
-        imwrite(
+        image_io.write_image(
             output_path, prediction, compression="zlib", ome=True, metadata=metadata
         )
 
@@ -331,7 +330,7 @@ def main(input_pickle, output_pickle, block_config, n_jobs):
 
     segmentation_channels = block_config["segmentation_channels"]
 
-    is_stack, (z_dim, t_dim) = image_handling.check_if_stack(
+    is_stack, (z_dim, t_dim) = image_io.check_if_stack(
         input_files[0][0], channels_to_keep=segmentation_channels
     )
 

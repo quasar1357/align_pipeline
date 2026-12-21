@@ -8,11 +8,8 @@ import os
 
 import numpy as np
 import polars as pl
-from align_toolbox.foundation.file_handling import (
-    get_dir_filemap,
-    read_filemap,
-    write_filemap,
-)
+from align_toolbox.foundation.file_handling import read_filemap, write_filemap
+from align_toolbox.foundation.image_io import get_dir_filemap
 
 from align_pipeline.building_blocks import (
     parse_and_create_building_blocks,
@@ -97,7 +94,9 @@ def build_or_load_filemap(config):
     base_filemap_path = find_existing_filemap(report_subdir, "analysis_filemap")
     if base_filemap_path is None:
         try:
-            experiment_filemap = get_dir_filemap(raw_subdir, time_regex, point_regex)
+            experiment_filemap = get_dir_filemap(
+                raw_subdir, time_regex, point_regex, only_written=False
+            )
         except Exception as e:
             print(f"Error generating filemap from directory: {e}")
             experiment_filemap = pl.DataFrame()
@@ -140,7 +139,9 @@ def build_or_load_filemap(config):
     # Check for new files added to the raw directory since the filemap was created
     if "Time" in experiment_filemap.columns and "Point" in experiment_filemap.columns:
         try:
-            current_dir_filemap = get_dir_filemap(raw_subdir, time_regex, point_regex)
+            current_dir_filemap = get_dir_filemap(
+                raw_subdir, time_regex, point_regex, only_written=False
+            )
             if not current_dir_filemap.is_empty():
                 current_dir_filemap = current_dir_filemap.rename(
                     {"ImagePath": raw_dir_name}

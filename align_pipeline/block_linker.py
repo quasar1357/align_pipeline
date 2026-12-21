@@ -10,11 +10,8 @@ import sys
 import traceback
 
 import polars as pl
-from align_toolbox.foundation.file_handling import (
-    add_dir_to_experiment_filemap,
-    read_filemap,
-    write_filemap,
-)
+from align_toolbox.foundation.file_handling import read_filemap, write_filemap
+from align_toolbox.foundation.image_io import add_dir_to_experiment_filemap
 
 from align_pipeline.utils import (
     block_label,
