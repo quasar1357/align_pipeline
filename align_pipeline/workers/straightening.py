@@ -244,16 +244,12 @@ def warper_cache_key(
     return (mask_path, source_image_path, first_channel)
 
 
-def _file_signature(path):
-    stat = os.stat(path)
-    return (stat.st_mtime_ns, stat.st_size)
-
-
 def warper_fingerprint(key, is_stack, keep_biggest_object):
     mask_path, alignment_path, _ = key
+    # signature: (mtime, size) of a TIFF, or of the files holding a zarr time point
     return (
-        _file_signature(mask_path),
-        _file_signature(alignment_path) if alignment_path is not None else None,
+        image_io.signature(mask_path),
+        image_io.signature(alignment_path) if alignment_path is not None else None,
         is_stack,
         keep_biggest_object,
         align_toolbox.__version__,
@@ -326,6 +322,32 @@ def get_alignment_image(alignment_image_path, alignment_channel):
     if alignment_channel is not None:
         image = image[:, alignment_channel, ...]
     return image.squeeze()
+
+
+def zarr_output_layout(
+    source_ref, mask_ref, source_image_channels, is_stack, canvas_shape=None
+):
+    """Frame shape and axes of the padded output store. Straightened images
+    are (width, length) in YX, which changes at each time point, so they are
+    written into a fixed canvas: canvas_shape if given, else (min(Y, X), Y + X)
+    of the input."""
+    if isinstance(source_image_channels, (int, np.integer)):
+        n_channels = 1
+    elif source_image_channels:
+        n_channels = len(source_image_channels)
+    elif source_ref == mask_ref:
+        n_channels = 1
+    else:
+        n_channels = image_io.n_channels(source_ref)
+
+    spatial = image_io.spatial_shape(mask_ref)
+    y_dim, x_dim = spatial[-2:]
+    canvas = tuple(canvas_shape) if canvas_shape else (min(y_dim, x_dim), y_dim + x_dim)
+    if is_stack:
+        return (spatial[0], n_channels, *canvas), "zcyx"
+    if n_channels > 1:
+        return (n_channels, *canvas), "cyx"
+    return canvas, "yx"
 
 
 def straighten_zstack_image(image, mask, warper=None):
@@ -411,6 +433,20 @@ def main(input_pickle, output_pickle, block_config, n_jobs):
     keep_biggest_object = block_config["keep_biggest_object"]
     alignment = block_config["straightening_alignment"]
     alignment_channel = alignment[1] if alignment is not None else None
+
+    # zarr: create one output store per point before the parallel writes; straightened
+    # sizes vary per time point, so frames go into a fixed, padded canvas.
+    if image_io.is_zarr_ref(output_files[0]):
+        frame_shape, axes = zarr_output_layout(
+            source_files[0],
+            mask_files[0],
+            block_config["straightening_source"][1],
+            is_stack,
+            block_config["straightening_canvas_shape"],
+        )
+        image_io.create_output_stores(
+            source_files, output_files, frame_shape, np.uint16, axes, padded=True
+        )
 
     # allows us to request the same number of cores and not run into OOM issues when straightening big stacks
     # temporary fix

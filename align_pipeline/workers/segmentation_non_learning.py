@@ -89,6 +89,19 @@ def main(input_pickle, output_pickle, block_config, n_jobs):
     assert not (
         t_dim > 1 and z_dim > 1
     ), "4D images with both time and z dimensions are not supported yet."
+
+    # zarr: create one output store per point here, once, before the parallel
+    # jobs write their time points into it.
+    if image_io.is_zarr_ref(input_files[0][0]):
+        frame_shape = image_io.spatial_shape(input_files[0][0])
+        image_io.create_output_stores(
+            [f[0] for f in input_files],
+            output_files,
+            frame_shape,
+            np.uint8,
+            "zyx" if len(frame_shape) == 3 else "yx",
+        )
+
     if not is_stack:
         with parallel_config(backend="loky", n_jobs=n_jobs):
             Parallel()(

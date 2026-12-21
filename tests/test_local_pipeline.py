@@ -1446,3 +1446,119 @@ def test_rerun_mode_skips_ignored_frames(tmp_path):
     filemap = pl.read_csv(report_dir / "analysis_filemap.csv").sort("Time")
     assert filemap["ch1_seg_area"].null_count() == 0
     assert filemap.filter(pl.col("Time") == 1)["ch1_seg_area"].item() == area_before
+
+
+# ---- OME-Zarr input/output (one store per Point) ----
+
+
+def _write_point_store(path, frames, time_unit="minute", acquisition_date=None):
+    # A store laid out like the tiffseries2zarr converter writes it: (t, c, y, x),
+    # one chunk per plane, all time points in one shard.
+    zarr = pytest.importorskip("zarr")
+    root = zarr.open_group(str(path), mode="w")
+    array = root.create_array(
+        "s0",
+        shape=frames.shape,
+        chunks=(1, 1, *frames.shape[-2:]),
+        shards=frames.shape,
+        dtype=frames.dtype,
+        dimension_names=["t", "c", "y", "x"],
+    )
+    array[:] = frames
+    root.attrs["ome"] = {
+        "version": "0.5",
+        "multiscales": [
+            {
+                "axes": [
+                    {"name": "t", "type": "time", "unit": time_unit},
+                    {"name": "c", "type": "channel"},
+                    {"name": "y", "type": "space", "unit": "micrometer"},
+                    {"name": "x", "type": "space", "unit": "micrometer"},
+                ],
+                "datasets": [
+                    {
+                        "path": "s0",
+                        "coordinateTransformations": [
+                            {"type": "scale", "scale": [10.0, 1.0, 0.65, 0.65]}
+                        ],
+                    }
+                ],
+            }
+        ],
+    }
+    if acquisition_date is not None:
+        root.attrs["acquisition_date"] = acquisition_date
+
+
+def _worm_frames(n_t, blob_widths=None):
+    # (T, 3, 128, 128) frames with a bright rectangle in channel 0 that grows in time.
+    frames = np.zeros((n_t, 3, 128, 128), dtype=np.uint16)
+    for t in range(n_t):
+        width = blob_widths[t] if blob_widths else 50 + 5 * t
+        frames[t, 0, 30:100, 20 : 20 + width] = 4000
+        frames[t, 1] = 7
+    return frames
+
+
+def test_local_pipeline_on_zarr_input(tmp_path):
+    pytest.importorskip("zarr")
+    # skip, don't fail, while the installed (published) toolbox has no image_io yet
+    image_io = pytest.importorskip("align_toolbox.foundation.image_io")
+
+    raw_dir = tmp_path / "exp" / "raw"
+    raw_dir.mkdir(parents=True)
+    _write_point_store(raw_dir / "exp_Point0.zarr", _worm_frames(3))
+    _write_point_store(raw_dir / "exp_Point1.zarr", _worm_frames(2, [40, 45]))
+    config_path = _build_experiment(
+        tmp_path / "unused",
+        config_experiment_dir=str(tmp_path / "exp"),
+        extra_config={
+            "building_blocks": [
+                "segmentation",
+                "straightening",
+                "morphology_computation",
+            ],
+            "straightening_source": [["analysis/ch1_seg", None]],
+            "straightening_masks": ["analysis/ch1_seg"],
+            "morphology_computation_masks": ["analysis/ch1_seg_str"],
+        },
+    )
+
+    result = _run_pipeline(config_path, ["--temp_dir", str(tmp_path / "pipeline_temp")])
+    assert result.returncode == 0, f"pipeline failed:\n{result.stdout}\n{result.stderr}"
+
+    # One output store per Point, holding every time point.
+    analysis = tmp_path / "exp" / "analysis"
+    for name in ("ch1_seg", "ch1_seg_str"):
+        stores = sorted(p.name for p in (analysis / name).iterdir())
+        assert stores == ["exp_Point0.zarr", "exp_Point1.zarr"]
+    mask = image_io.read_image(
+        image_io.make_ref(analysis / "ch1_seg" / "exp_Point0.zarr", 2)
+    )
+    assert mask.shape == (128, 128) and mask[50, 40] > 0
+
+    # Straightened masks are cropped back from their padded canvas.
+    straightened = image_io.read_image(
+        image_io.make_ref(analysis / "ch1_seg_str" / "exp_Point0.zarr", 0)
+    )
+    assert 0 < straightened.shape[0] < 128 and straightened.any()
+
+    with open(analysis / "report" / "ch1_seg_str_morphology.csv", newline="") as f:
+        rows = list(csv.DictReader(f))
+    areas = {
+        (int(r["Point"]), int(r["Time"])): float(r["ch1_seg_str_area"]) for r in rows
+    }
+    assert sorted(areas) == [(0, 0), (0, 1), (0, 2), (1, 0), (1, 1)]
+    # The worm grows in time, and so does its straightened area.
+    assert 0 < areas[(0, 0)] < areas[(0, 1)] < areas[(0, 2)]
+
+    with open(analysis / "report" / "analysis_filemap.csv", newline="") as f:
+        filemap_rows = list(csv.DictReader(f))
+    assert filemap_rows[0]["analysis/ch1_seg_str"].endswith("exp_Point0.zarr::t=0")
+
+    # A second run finds every time point written and rewrites none of them.
+    chunk = analysis / "ch1_seg" / "exp_Point0.zarr" / "s0" / "c" / "2" / "0" / "0"
+    written_at = chunk.stat().st_mtime_ns
+    result = _run_pipeline(config_path, ["--temp_dir", str(tmp_path / "pipeline_temp")])
+    assert result.returncode == 0, f"rerun failed:\n{result.stdout}\n{result.stderr}"
+    assert chunk.stat().st_mtime_ns == written_at

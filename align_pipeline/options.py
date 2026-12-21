@@ -35,6 +35,7 @@ OPTIONS_MAP = {
         "keep_biggest_object",
         "straightening_alignment",
         "cache_warper",
+        "straightening_canvas_shape",
     ],
     "morphology_computation": [
         "rerun_morphology_computation",
@@ -96,6 +97,8 @@ DEFAULT_OPTIONS = {
         "keep_biggest_object": [False],
         "straightening_alignment": [None],
         "cache_warper": [False],
+        # [Y, X] canvas of zarr outputs; None derives it from the input size
+        "straightening_canvas_shape": [None],
     },
     "morphology_computation": {
         "rerun_morphology_computation": [False],
