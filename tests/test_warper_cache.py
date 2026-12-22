@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 from tifffile import imread, imwrite
 
+from align_pipeline.options import fill_global_defaults
 from align_pipeline.workers import straightening
 
 N_PLANES = 4
@@ -61,7 +62,12 @@ def _run_block(tmp_path, source_dir, mask_dir, out_name, channels, cache_warper)
         "cache_warper": cache_warper,
     }
     paths = []
-    for name, obj in [("in", inputs), ("out", outputs), ("cfg", block_config)]:
+    for name, obj in [
+        ("in", inputs),
+        ("out", outputs),
+        ("cfg", block_config),
+        ("run_cfg", fill_global_defaults({})),
+    ]:
         path = tmp_path / f"{out_name}_{name}.pkl"
         with open(path, "wb") as f:
             pickle.dump(obj, f)
@@ -171,7 +177,12 @@ def test_one_warper_per_mask_and_alignment(tmp_path, dataset):
         "cache_warper": True,
     }
     paths = []
-    for name, obj in [("in", inputs), ("out", outputs), ("cfg", block_config)]:
+    for name, obj in [
+        ("in", inputs),
+        ("out", outputs),
+        ("cfg", block_config),
+        ("run_cfg", fill_global_defaults({})),
+    ]:
         path = tmp_path / f"c1_{name}.pkl"
         with open(path, "wb") as f:
             pickle.dump(obj, f)

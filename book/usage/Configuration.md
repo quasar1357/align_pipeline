@@ -28,6 +28,7 @@ align init-configs ~/my_configs
 | `experiment_time_n_jobs` | `4` | How many files are read in parallel when extracting the acquisition times. Independent of `n_jobs`, and low on purpose: higher values can saturate shared storage and slow down the whole cluster. |
 | `time_regex` | `'Time(\d+)'` | Regular expression extracting the time index from the file name. |
 | `point_regex` | `'Point(\d+)'` | Same, for the position (individual) index. |
+| `zarr_shard_size` | `null` | OME-Zarr input only: time points per shard (file) of the image outputs. `null` takes the shard size of the input store, or 10 if it is not sharded. See [OME-Zarr input](PipelineInput.md#ome-zarr-input). |
 | `overwrite_annotated_filemap` | `False` | If an annotated filemap (produced by the GUI) exists, use it as the starting point instead of the plain one. |
 
 `experiment_dir` can also be given on the command line with

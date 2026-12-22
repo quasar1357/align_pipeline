@@ -1563,3 +1563,36 @@ def test_local_pipeline_on_zarr_input(tmp_path):
     result = _run_pipeline(config_path, ["--temp_dir", str(tmp_path / "pipeline_temp")])
     assert result.returncode == 0, f"rerun failed:\n{result.stdout}\n{result.stderr}"
     assert chunk.stat().st_mtime_ns == written_at
+
+
+def test_local_pipeline_zarr_shard_size(tmp_path):
+    pytest.importorskip("zarr")
+    image_io = pytest.importorskip("align_toolbox.foundation.image_io")
+
+    raw_dir = tmp_path / "exp" / "raw"
+    raw_dir.mkdir(parents=True)
+    _write_point_store(raw_dir / "exp_Point0.zarr", _worm_frames(3))
+    config_path = _build_experiment(
+        tmp_path / "unused",
+        config_experiment_dir=str(tmp_path / "exp"),
+        extra_config={
+            "building_blocks": ["segmentation", "straightening"],
+            "straightening_source": [["analysis/ch1_seg", None]],
+            "straightening_masks": ["analysis/ch1_seg"],
+            "zarr_shard_size": 2,
+        },
+    )
+
+    result = _run_pipeline(config_path, ["--temp_dir", str(tmp_path / "pipeline_temp")])
+    assert result.returncode == 0, f"pipeline failed:\n{result.stdout}\n{result.stderr}"
+
+    # 3 time points in shards of 2: one full and one partial shard file per store.
+    analysis = tmp_path / "exp" / "analysis"
+    for name in ("ch1_seg", "ch1_seg_str"):
+        store = analysis / name / "exp_Point0.zarr"
+        assert image_io.shard_size(store) == 2
+        chunk_dir = store / "s0" / "c"
+        files = [p.relative_to(chunk_dir) for p in chunk_dir.rglob("*") if p.is_file()]
+        assert sorted(f.parts[0] for f in files) == ["0", "1"]  # shard index along t
+        for t in range(3):
+            assert image_io.read_image(image_io.make_ref(store, t)).any()

@@ -14,6 +14,7 @@ models = pytest.importorskip("cellpose.models")
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO_ROOT)
 
+from align_pipeline.options import fill_global_defaults  # noqa: E402
 from align_pipeline.workers import segmentation_learning_based as worker  # noqa: E402
 
 
@@ -61,7 +62,12 @@ def _segment(tmp_path, shape, axes, channels=(0,), stitch=True, unreadable=False
         "cellpose_stitch_3D": stitch,
     }
     paths = []
-    for name, obj in (("in", inputs), ("out", outputs), ("cfg", block_config)):
+    for name, obj in (
+        ("in", inputs),
+        ("out", outputs),
+        ("cfg", block_config),
+        ("run_cfg", fill_global_defaults({})),
+    ):
         paths.append(str(tmp_path / f"{name}.pkl"))
         with open(paths[-1], "wb") as f:
             pickle.dump(obj, f)

@@ -77,9 +77,10 @@ def segment_and_save(image_paths, output_paths, **kwargs):
     )
 
 
-def main(input_pickle, output_pickle, block_config, n_jobs):
+def main(input_pickle, output_pickle, block_config, config, n_jobs):
     """Main function."""
     block_config = utils.load_pickles(block_config)[0]
+    config = utils.load_pickles(config)[0]
     input_files, output_files = utils.load_pickles(input_pickle, output_pickle)
     os.makedirs(os.path.dirname(output_files[0]), exist_ok=True)
 
@@ -104,7 +105,9 @@ def main(input_pickle, output_pickle, block_config, n_jobs):
             frame_shape,
             np.uint8,
             "zyx" if len(frame_shape) == 3 else "yx",
-            shard_size=utils.output_shard_size(input_files[0][0]),
+            shard_size=utils.output_shard_size(
+                input_files[0][0], config.get("zarr_shard_size")
+            ),
         )
     jobs = utils.shard_jobs(input_files, output_files)
 
@@ -140,4 +143,4 @@ def main(input_pickle, output_pickle, block_config, n_jobs):
 
 if __name__ == "__main__":
     args = utils.basic_get_args()
-    main(args.input, args.output, args.block_config, args.n_jobs)
+    main(args.input, args.output, args.block_config, args.config, args.n_jobs)

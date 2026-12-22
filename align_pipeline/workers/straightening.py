@@ -411,8 +411,9 @@ def straighten_2D_image(image, mask, warper=None):
     )
 
 
-def main(input_pickle, output_pickle, block_config, n_jobs):
+def main(input_pickle, output_pickle, block_config, config, n_jobs):
     block_config = utils.load_pickles(block_config)[0]
+    config = utils.load_pickles(config)[0]
     logging.debug(f"Using block_config: {block_config}")
 
     input_files, output_files = utils.load_pickles(input_pickle, output_pickle)
@@ -448,7 +449,9 @@ def main(input_pickle, output_pickle, block_config, n_jobs):
             np.uint16,
             axes,
             padded=True,
-            shard_size=utils.output_shard_size(source_files[0]),
+            shard_size=utils.output_shard_size(
+                source_files[0], config.get("zarr_shard_size")
+            ),
         )
 
     # allows us to request the same number of cores and not run into OOM issues when straightening big stacks
@@ -536,4 +539,4 @@ def append_warper_records(cache_path, cache, records):
 
 if __name__ == "__main__":
     args = utils.basic_get_args()
-    main(args.input, args.output, args.block_config, args.n_jobs)
+    main(args.input, args.output, args.block_config, args.config, args.n_jobs)

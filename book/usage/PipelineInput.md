@@ -10,7 +10,7 @@ Alternatively, the raw directory can hold one OME-Zarr store per position, conta
 
 - The position is extracted from the store name with **point_regex**. The time of an image is its index along the `t` axis (0, 1, 2, ...), so **time_regex** is not used.
 - In the filemap, an image is referenced as `<store>.zarr::t=<index>`.
-- The image outputs of the building blocks (segmentation, straightening) are written in the same way: one OME-Zarr store per position, with the same name as the input store, in the block's output folder. These stores are not sharded and hold one chunk per time point, so that time points can be written in parallel. As before, time points that were already processed are skipped unless the block is rerun.
+- The image outputs of the building blocks (segmentation, straightening) are written in the same way: one OME-Zarr store per position, with the same name as the input store, in the block's output folder. These stores are sharded along `t`: one file holds several time points (**zarr_shard_size**, by default as many as in the input's shards, or 10). A shard is computed and written as a whole, so a time point counts as processed once its shard exists, and a rerun redoes whole shards. A time point without input in a written shard reads as an empty image.
 - Straightened images change size between time points, so they are written into a fixed canvas (see **straightening_canvas_shape** in the straightening block) and cropped back to their real size when read by the pipeline.
 - **ExperimentTime** is computed from the `acquisition_dates` attribute of the store (one ISO date per time point) if present, else from its `acquisition_date` attribute plus the time step of the `t` axis.
 

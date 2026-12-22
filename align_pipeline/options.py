@@ -155,6 +155,8 @@ DEFAULT_OPTIONS = {
         ),
         "python_command": None,  # depends on the backend (see get_python_command)
         "groups": None,
+        # time points per shard of zarr outputs; None: the input's, else 10
+        "zarr_shard_size": None,
     },
 }
 
