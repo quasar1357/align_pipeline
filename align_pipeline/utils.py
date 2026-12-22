@@ -386,6 +386,34 @@ def save_images(output_paths, images, tiff_kwargs):
         image_io.write_image(path, image, **kwargs)
 
 
+class ShardWriter:
+    """For workers that produce zarr outputs one by one (e.g. GPU batches):
+    collects them and writes each shard once all its images are in. Order the
+    images by shard (see shard_jobs) so that only about one shard is held."""
+
+    def __init__(self, output_files):
+        self.paths = [list(job) for _, job in shard_jobs(output_files, output_files)]
+        self.shard_of = {p: i for i, job in enumerate(self.paths) for p in job}
+        self.pending = {}
+
+    def add(self, output_path, image):
+        shard = self.shard_of[output_path]
+        images = self.pending.setdefault(shard, {})
+        images[output_path] = image
+        if len(images) == len(self.paths[shard]):
+            self._write(shard)
+
+    def flush(self):
+        """Write the shards still incomplete (images that failed are missing)."""
+        for shard in list(self.pending):
+            self._write(shard)
+
+    def _write(self, shard):
+        images = self.pending.pop(shard)
+        paths = self.paths[shard]
+        save_images(paths, [images.get(p) for p in paths], {})
+
+
 # ---- Rerun mode ----
 
 

@@ -149,6 +149,7 @@ def deep_learning_segmentation(
     z_dim,
     t_dim,
     is_stack=False,
+    writer=None,
 ):
     if block_config["model_path"] is None:
         raise ValueError(
@@ -219,11 +220,17 @@ def deep_learning_segmentation(
                             )
                         predictions = list(predictions)
 
-                with parallel_config(backend="threading", n_jobs=n_jobs // 2):
-                    Parallel()(
-                        delayed(save_prediction)(prediction, output_path)
-                        for prediction, output_path in zip(predictions, output_files)
-                    )
+                if writer is not None:
+                    for prediction, output_path in zip(predictions, output_files):
+                        writer.add(output_path, prediction)
+                else:
+                    with parallel_config(backend="threading", n_jobs=n_jobs // 2):
+                        Parallel()(
+                            delayed(save_prediction)(prediction, output_path)
+                            for prediction, output_path in zip(
+                                predictions, output_files
+                            )
+                        )
 
                 # remove the output paths that have been processed
                 output_files = output_files[batch_size:]
@@ -279,12 +286,15 @@ def deep_learning_segmentation(
             else:
                 segmented_planes = np.stack(segmented_planes, axis=0)
 
-            save_prediction(
-                segmented_planes,
-                output_file,
-                z_dim=z_dim,
-                t_dim=t_dim,
-            )
+            if writer is not None:
+                writer.add(output_file, segmented_planes)
+            else:
+                save_prediction(
+                    segmented_planes,
+                    output_file,
+                    z_dim=z_dim,
+                    t_dim=t_dim,
+                )
 
 
 def cellpose_segmentation(
@@ -295,6 +305,7 @@ def cellpose_segmentation(
     z_dim,
     t_dim,
     is_stack=False,
+    writer=None,
 ):
     # Imported here so cellpose is only required when this method is used.
     from cellpose import models
@@ -314,12 +325,15 @@ def cellpose_segmentation(
             stitch_threshold=0.25 if stitch else 0.0,
             batch_size=block_config["batch_size"],
         )
-        save_prediction(
-            masks.astype(np.uint16),
-            output_path,
-            z_dim=z_dim if is_stack else None,
-            t_dim=t_dim if is_stack else None,
-        )
+        if writer is not None:
+            writer.add(output_path, masks.astype(np.uint16))
+        else:
+            save_prediction(
+                masks.astype(np.uint16),
+                output_path,
+                z_dim=z_dim if is_stack else None,
+                t_dim=t_dim if is_stack else None,
+            )
 
 
 def main(input_pickle, output_pickle, block_config, n_jobs):
@@ -342,8 +356,9 @@ def main(input_pickle, output_pickle, block_config, n_jobs):
         t_dim > 1 and z_dim > 1
     ), "4D images with both time and z dimensions are not supported yet."
 
-    # zarr: create one output store per point here, once, before the parallel
-    # jobs write their time points into it.
+    # zarr: create one output store per point here, once; predictions are then
+    # ordered by output shard and each shard written once it is complete.
+    writer = None
     if image_io.is_zarr_ref(input_files[0][0]):
         frame_shape = image_io.spatial_shape(input_files[0][0])
         mask_dtype = (
@@ -355,7 +370,12 @@ def main(input_pickle, output_pickle, block_config, n_jobs):
             frame_shape,
             mask_dtype,
             "zyx" if len(frame_shape) == 3 else "yx",
+            shard_size=utils.output_shard_size(input_files[0][0]),
         )
+        jobs = utils.shard_jobs(input_files, output_files)
+        input_files = [f for job_inputs, _ in jobs for f in job_inputs]
+        output_files = [f for _, job_outputs in jobs for f in job_outputs]
+        writer = utils.ShardWriter(output_files)
 
     if block_config["segmentation_method"] == "deep_learning":
         deep_learning_segmentation(
@@ -367,6 +387,7 @@ def main(input_pickle, output_pickle, block_config, n_jobs):
             z_dim,
             t_dim,
             is_stack,
+            writer,
         )
     if block_config["segmentation_method"] == "cellpose":
         cellpose_segmentation(
@@ -377,7 +398,10 @@ def main(input_pickle, output_pickle, block_config, n_jobs):
             z_dim,
             t_dim,
             is_stack,
+            writer,
         )
+    if writer is not None:
+        writer.flush()
 
 
 if __name__ == "__main__":
