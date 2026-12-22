@@ -14,16 +14,15 @@ from align_pipeline import utils
 logging.basicConfig(level=logging.INFO)
 
 
-def segment_and_save(
+def segment_file(
     image_path,
-    output_path,
     method,
     pixelsize,
     channels=None,
     is_stack=False,
     **kwargs,
 ):
-    """Segment image and save to output_path."""
+    """Segment an image; returns (mask, TIFF metadata), or (None, None) on failure."""
     try:
         image = image_io.read_image(image_path, channels_to_keep=channels).squeeze()
         if not is_stack:
@@ -61,16 +60,21 @@ def segment_and_save(
 
             metadata = {"axes": axes}
 
-        image_io.write_image(
-            output_path,
-            mask.astype(np.uint8),
-            compression="zlib",
-            ome=True,
-            metadata=metadata,
-        )
+        return mask.astype(np.uint8), metadata
     except Exception as e:
         logging.error(f"Caught exception while segmenting {image_path}: {e}")
-        return False
+        return None, None
+
+
+def segment_and_save(image_paths, output_paths, **kwargs):
+    """One job: segment the images of one output shard (one image for TIFF),
+    then write them together."""
+    results = [segment_file(path, **kwargs) for path in image_paths]
+    utils.save_images(
+        output_paths,
+        [mask for mask, _ in results],
+        [dict(compression="zlib", ome=True, metadata=meta) for _, meta in results],
+    )
 
 
 def main(input_pickle, output_pickle, block_config, n_jobs):
@@ -91,7 +95,7 @@ def main(input_pickle, output_pickle, block_config, n_jobs):
     ), "4D images with both time and z dimensions are not supported yet."
 
     # zarr: create one output store per point here, once, before the parallel
-    # jobs write their time points into it.
+    # jobs write into it; each job then writes one shard of it.
     if image_io.is_zarr_ref(input_files[0][0]):
         frame_shape = image_io.spatial_shape(input_files[0][0])
         image_io.create_output_stores(
@@ -100,27 +104,29 @@ def main(input_pickle, output_pickle, block_config, n_jobs):
             frame_shape,
             np.uint8,
             "zyx" if len(frame_shape) == 3 else "yx",
+            shard_size=utils.output_shard_size(input_files[0][0]),
         )
+    jobs = utils.shard_jobs(input_files, output_files)
 
     if not is_stack:
         with parallel_config(backend="loky", n_jobs=n_jobs):
             Parallel()(
                 delayed(segment_and_save)(
-                    input_file,
-                    output_path,
+                    job_inputs,
+                    job_outputs,
                     method=segmentation_method,
                     channels=segmentation_channels,
                     is_stack=is_stack,
                     pixelsize=block_config["pixelsize"],
                     gaussian_filter_sigma=block_config["gaussian_filter_sigma"],
                 )
-                for input_file, output_path in zip(input_files, output_files)
+                for job_inputs, job_outputs in jobs
             )
     else:
-        for input_file, output_path in zip(input_files, output_files):
+        for job_inputs, job_outputs in jobs:
             segment_and_save(
-                input_file,
-                output_path,
+                job_inputs,
+                job_outputs,
                 method=segmentation_method,
                 channels=segmentation_channels,
                 is_stack=is_stack,

@@ -340,6 +340,52 @@ def get_input_and_output_files(
     return input_files, output_files
 
 
+# ---- Jobs per shard (zarr outputs) ----
+
+DEFAULT_ZARR_SHARD_SIZE = 10
+
+
+def output_shard_size(input_ref, configured=None):
+    """Time points per shard of zarr outputs: configured if given, else the
+    shard size of the input store, else DEFAULT_ZARR_SHARD_SIZE."""
+    if configured:
+        return int(configured)
+    if image_io.is_zarr_ref(input_ref):
+        size = image_io.shard_size(image_io.parse_ref(input_ref)[0])
+        if size:
+            return size
+    return DEFAULT_ZARR_SHARD_SIZE
+
+
+def shard_jobs(input_files, output_files):
+    """Split parallel input/output lists into jobs, one per output shard (zarr)
+    or per image (TIFF), so that every shard has exactly one writer."""
+    return [
+        ([input_files[i] for i in group], [output_files[i] for i in group])
+        for group in image_io.group_by_shard(output_files)
+    ]
+
+
+def save_images(output_paths, images, tiff_kwargs):
+    """Write the images of one job, skipping None (failed images): a zarr
+    shard in a single write, TIFFs one by one with tiff_kwargs (a dict, or one
+    dict per image)."""
+    if isinstance(tiff_kwargs, dict):
+        tiff_kwargs = [tiff_kwargs] * len(images)
+    written = [
+        (path, image, kwargs)
+        for path, image, kwargs in zip(output_paths, images, tiff_kwargs)
+        if image is not None
+    ]
+    if not written:
+        return
+    if image_io.is_zarr_ref(written[0][0]):
+        image_io.write_shard([w[0] for w in written], [w[1] for w in written])
+        return
+    for path, image, kwargs in written:
+        image_io.write_image(path, image, **kwargs)
+
+
 # ---- Rerun mode ----
 
 

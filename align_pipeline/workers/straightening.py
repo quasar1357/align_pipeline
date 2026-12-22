@@ -75,18 +75,17 @@ def image_preprocessing(image, keep_biggest_object):
     return image
 
 
-def straighten_and_save(
+def straighten(
     source_image_path,
     source_image_channels,
     mask_path,
-    output_path,
     keep_biggest_object,
     is_stack=False,
     alignment_image_path=None,
     alignment_channel=None,
     cached_entry=None,
 ):
-    """Straighten image and save to output_path.
+    """Straighten an image; returns (straightened image, warper cache record).
 
     For stacks, planes are registered to each other using an alignment image.
     By default it is the first straightened channel (or the mask itself when
@@ -96,7 +95,7 @@ def straighten_and_save(
 
     cached_entry is the (fingerprint, warper) the warper cache holds for this
     mask and alignment image, or None. The cached warper is used when its
-    fingerprint still matches the files. Returns a warper cache record
+    fingerprint still matches the files. The returned warper cache record is
     (key, fingerprint, warper) when a new warper was computed, else None.
     """
 
@@ -173,32 +172,30 @@ def straighten_and_save(
         n_channels = len(source_image_channels) if source_image_channels else 1
         straightened_image = np.zeros((n_channels, 128, 128)).astype(np.uint8).squeeze()
 
-    if straightened_image.ndim == 2:
-        image_io.write_image(
-            output_path,
-            straightened_image,
-            imagej=True,
-            compression="zlib",
-            metadata={"axes": "YX"},
-        )
+    return straightened_image, new_record
 
-    elif straightened_image.ndim == 3:
-        image_io.write_image(
-            output_path,
-            straightened_image,
-            imagej=True,
-            compression="zlib",
-            metadata={"axes": "ZYX"},
+
+def _tiff_kwargs(straightened_image):
+    axes = {2: "YX", 3: "ZYX"}.get(straightened_image.ndim, "ZCYX")
+    return dict(imagej=True, compression="zlib", metadata={"axes": axes})
+
+
+def straighten_and_save(job_inputs, job_outputs, cached_entries, **kwargs):
+    """One job: straighten the images of one output shard (one image for
+    TIFF), then write them together. Returns their warper cache records."""
+    results = [
+        straighten(
+            f["source_image_path"],
+            mask_path=f["mask_path"],
+            alignment_image_path=f.get("alignment_image_path"),
+            cached_entry=entry,
+            **kwargs,
         )
-    else:
-        image_io.write_image(
-            output_path,
-            straightened_image,
-            imagej=True,
-            compression="zlib",
-            metadata={"axes": "ZCYX"},
-        )
-    return new_record
+        for f, entry in zip(job_inputs, cached_entries)
+    ]
+    images = [image for image, _ in results]
+    utils.save_images(job_outputs, images, [_tiff_kwargs(i) for i in images])
+    return [record for _, record in results]
 
 
 # ---- Warper cache ----
@@ -229,7 +226,7 @@ def warper_cache_key(
 ):
     """(mask, alignment image, alignment channel) a warper is computed from.
 
-    Mirrors straighten_and_save: 2D warpers depend on the mask only, stacks are
+    Mirrors straighten: 2D warpers depend on the mask only, stacks are
     registered on the alignment image, else on the first straightened channel,
     else on the mask itself."""
     if not is_stack:
@@ -445,7 +442,13 @@ def main(input_pickle, output_pickle, block_config, n_jobs):
             block_config["straightening_canvas_shape"],
         )
         image_io.create_output_stores(
-            source_files, output_files, frame_shape, np.uint16, axes, padded=True
+            source_files,
+            output_files,
+            frame_shape,
+            np.uint16,
+            axes,
+            padded=True,
+            shard_size=utils.output_shard_size(source_files[0]),
         )
 
     # allows us to request the same number of cores and not run into OOM issues when straightening big stacks
@@ -473,22 +476,26 @@ def main(input_pickle, output_pickle, block_config, n_jobs):
         return cache.get(key)
 
     with parallel_config(backend="loky", n_jobs=n_jobs, inner_max_num_threads=1):
-        records = Parallel(return_as="generator_unordered")(
+        job_records = Parallel(return_as="generator_unordered")(
             delayed(straighten_and_save)(
-                source_file,
-                block_config["straightening_source"][1],
-                mask_file,
-                output_path,
+                job_inputs,
+                job_outputs,
+                [
+                    cached_entry(
+                        f["source_image_path"],
+                        f["mask_path"],
+                        f.get("alignment_image_path"),
+                    )
+                    for f in job_inputs
+                ],
+                source_image_channels=block_config["straightening_source"][1],
                 is_stack=is_stack,
                 keep_biggest_object=keep_biggest_object,
-                alignment_image_path=alignment_file,
                 alignment_channel=alignment_channel,
-                cached_entry=cached_entry(source_file, mask_file, alignment_file),
             )
-            for source_file, mask_file, alignment_file, output_path in zip(
-                source_files, mask_files, alignment_files, output_files
-            )
+            for job_inputs, job_outputs in utils.shard_jobs(input_files, output_files)
         )
+        records = (record for records in job_records for record in records)
         if not cache_warper:
             for _ in records:
                 pass

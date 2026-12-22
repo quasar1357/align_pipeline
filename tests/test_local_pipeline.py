@@ -1557,7 +1557,8 @@ def test_local_pipeline_on_zarr_input(tmp_path):
     assert filemap_rows[0]["analysis/ch1_seg_str"].endswith("exp_Point0.zarr::t=0")
 
     # A second run finds every time point written and rewrites none of them.
-    chunk = analysis / "ch1_seg" / "exp_Point0.zarr" / "s0" / "c" / "2" / "0" / "0"
+    # (one shard holds all 3 time points, as in the raw store)
+    chunk = analysis / "ch1_seg" / "exp_Point0.zarr" / "s0" / "c" / "0" / "0" / "0"
     written_at = chunk.stat().st_mtime_ns
     result = _run_pipeline(config_path, ["--temp_dir", str(tmp_path / "pipeline_temp")])
     assert result.returncode == 0, f"rerun failed:\n{result.stdout}\n{result.stderr}"
