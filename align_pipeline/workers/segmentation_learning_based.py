@@ -375,9 +375,7 @@ def main(input_pickle, output_pickle, block_config, config, n_jobs):
                 input_files[0][0], config.get("zarr_shard_size")
             ),
         )
-        jobs = utils.shard_jobs(input_files, output_files)
-        input_files = [f for job_inputs, _ in jobs for f in job_inputs]
-        output_files = [f for _, job_outputs in jobs for f in job_outputs]
+        input_files, output_files = utils.shard_order(input_files, output_files)
         writer = utils.ShardWriter(output_files)
 
     if block_config["segmentation_method"] == "deep_learning":

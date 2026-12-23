@@ -366,6 +366,16 @@ def shard_jobs(input_files, output_files):
     ]
 
 
+def shard_order(input_files, output_files):
+    """Input/output lists reordered so that the images of each output shard
+    come one after another (see shard_jobs)."""
+    jobs = shard_jobs(input_files, output_files)
+    return (
+        [f for job_inputs, _ in jobs for f in job_inputs],
+        [f for _, job_outputs in jobs for f in job_outputs],
+    )
+
+
 def save_images(output_paths, images, tiff_kwargs):
     """Write the images of one job, skipping None (failed images): a zarr
     shard in a single write, TIFFs one by one with tiff_kwargs (a dict, or one
@@ -412,6 +422,16 @@ class ShardWriter:
         images = self.pending.pop(shard)
         paths = self.paths[shard]
         save_images(paths, [images.get(p) for p in paths], {})
+
+
+def write_in_shards(output_files, images):
+    """Write images (an iterable in the order of output_files, None = failed)
+    from this process, each shard once complete: the single writer of the
+    zarr stores while the images are computed in parallel jobs."""
+    writer = ShardWriter(output_files)
+    for path, image in zip(output_files, images):
+        writer.add(path, image)
+    writer.flush()
 
 
 # ---- Rerun mode ----

@@ -181,8 +181,8 @@ def _tiff_kwargs(straightened_image):
 
 
 def straighten_and_save(job_inputs, job_outputs, cached_entries, **kwargs):
-    """One job: straighten the images of one output shard (one image for
-    TIFF), then write them together. Returns their warper cache records."""
+    """One TIFF job: straighten the images and write them. Returns their
+    warper cache records."""
     results = [
         straighten(
             f["source_image_path"],
@@ -432,9 +432,11 @@ def main(input_pickle, output_pickle, block_config, config, n_jobs):
     alignment = block_config["straightening_alignment"]
     alignment_channel = alignment[1] if alignment is not None else None
 
-    # zarr: create one output store per point before the parallel writes; straightened
-    # sizes vary per time point, so frames go into a fixed, padded canvas.
-    if image_io.is_zarr_ref(output_files[0]):
+    # zarr: create one output store per point here; straightened sizes vary per
+    # time point, so frames go into a fixed, padded canvas. Images are computed
+    # in parallel and written here, by one process, shard by shard.
+    is_zarr = image_io.is_zarr_ref(output_files[0])
+    if is_zarr:
         frame_shape, axes = zarr_output_layout(
             source_files[0],
             mask_files[0],
@@ -453,6 +455,7 @@ def main(input_pickle, output_pickle, block_config, config, n_jobs):
                 source_files[0], config.get("zarr_shard_size")
             ),
         )
+        input_files, output_files = utils.shard_order(input_files, output_files)
 
     # allows us to request the same number of cores and not run into OOM issues when straightening big stacks
     # temporary fix
@@ -478,27 +481,37 @@ def main(input_pickle, output_pickle, block_config, config, n_jobs):
         )
         return cache.get(key)
 
-    with parallel_config(backend="loky", n_jobs=n_jobs, inner_max_num_threads=1):
-        job_records = Parallel(return_as="generator_unordered")(
-            delayed(straighten_and_save)(
-                job_inputs,
-                job_outputs,
-                [
-                    cached_entry(
-                        f["source_image_path"],
-                        f["mask_path"],
-                        f.get("alignment_image_path"),
-                    )
-                    for f in job_inputs
-                ],
-                source_image_channels=block_config["straightening_source"][1],
-                is_stack=is_stack,
-                keep_biggest_object=keep_biggest_object,
-                alignment_channel=alignment_channel,
-            )
-            for job_inputs, job_outputs in utils.shard_jobs(input_files, output_files)
+    kwargs = dict(
+        source_image_channels=block_config["straightening_source"][1],
+        is_stack=is_stack,
+        keep_biggest_object=keep_biggest_object,
+        alignment_channel=alignment_channel,
+    )
+
+    def entry(f):
+        return cached_entry(
+            f["source_image_path"], f["mask_path"], f.get("alignment_image_path")
         )
-        records = (record for records in job_records for record in records)
+
+    with parallel_config(backend="loky", n_jobs=n_jobs, inner_max_num_threads=1):
+        if is_zarr:
+            results = Parallel(return_as="generator")(
+                delayed(straighten)(
+                    f["source_image_path"],
+                    mask_path=f["mask_path"],
+                    alignment_image_path=f.get("alignment_image_path"),
+                    cached_entry=entry(f),
+                    **kwargs,
+                )
+                for f in input_files
+            )
+            records = write_and_pass_records(output_files, results)
+        else:
+            job_records = Parallel(return_as="generator_unordered")(
+                delayed(straighten_and_save)([f], [out], [entry(f)], **kwargs)
+                for f, out in zip(input_files, output_files)
+            )
+            records = (record for records in job_records for record in records)
         if not cache_warper:
             for _ in records:
                 pass
@@ -510,6 +523,17 @@ def main(input_pickle, output_pickle, block_config, config, n_jobs):
     # superseded records (e.g. after re-segmenting) only grow the file
     if n_records > 2 * len(cache):
         write_warper_cache(cache_path, cache)
+
+
+def write_and_pass_records(output_files, results):
+    """Write the straightened images of results ((image, record) in the order
+    of output_files) from this process, shard by shard; yields their warper
+    cache records."""
+    writer = utils.ShardWriter(output_files)
+    for path, (image, record) in zip(output_files, results):
+        writer.add(path, image)
+        yield record
+    writer.flush()
 
 
 def append_warper_records(cache_path, cache, records):
