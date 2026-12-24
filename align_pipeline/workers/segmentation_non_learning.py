@@ -66,13 +66,11 @@ def segment_file(
         return None, None
 
 
-def segment_and_save(image_paths, output_paths, **kwargs):
-    """One TIFF job: segment the images and write them."""
-    results = [segment_file(path, **kwargs) for path in image_paths]
+def segment_and_save(image_path, output_path, **kwargs):
+    """One TIFF job: segment one image and write it."""
+    mask, meta = segment_file(image_path, **kwargs)
     utils.save_images(
-        output_paths,
-        [mask for mask, _ in results],
-        [dict(compression="zlib", ome=True, metadata=meta) for _, meta in results],
+        [output_path], [mask], dict(compression="zlib", ome=True, metadata=meta)
     )
 
 
@@ -126,18 +124,21 @@ def main(input_pickle, output_pickle, block_config, config, n_jobs):
             utils.write_in_shards(output_files, masks)
         else:
             for f, out in zip(input_files, output_files):
-                segment_and_save([f], [out], **kwargs)
+                segment_and_save(f[0], out, **kwargs)
         return
 
     with parallel_config(backend="loky", n_jobs=n_jobs):
         if is_zarr:
+            # zarr: parallel processes only segment; this process then writes
+            # each shard once complete (one writer per store)
             results = Parallel(return_as="generator")(
                 delayed(segment_file)(f[0], **kwargs) for f in input_files
             )
             utils.write_in_shards(output_files, (mask for mask, _ in results))
         else:
+            # TIFF: each job segments and saves its own file
             Parallel()(
-                delayed(segment_and_save)([f], [out], **kwargs)
+                delayed(segment_and_save)(f[0], out, **kwargs)
                 for f, out in zip(input_files, output_files)
             )
 

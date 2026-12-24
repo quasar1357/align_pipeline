@@ -180,22 +180,29 @@ def _tiff_kwargs(straightened_image):
     return dict(imagej=True, compression="zlib", metadata={"axes": axes})
 
 
-def straighten_and_save(job_inputs, job_outputs, cached_entries, **kwargs):
-    """One TIFF job: straighten the images and write them. Returns their
-    warper cache records."""
-    results = [
-        straighten(
-            f["source_image_path"],
-            mask_path=f["mask_path"],
-            alignment_image_path=f.get("alignment_image_path"),
-            cached_entry=entry,
-            **kwargs,
-        )
-        for f, entry in zip(job_inputs, cached_entries)
-    ]
-    images = [image for image, _ in results]
-    utils.save_images(job_outputs, images, [_tiff_kwargs(i) for i in images])
-    return [record for _, record in results]
+def straighten_and_save(job_input, job_output, cached_entry, **kwargs):
+    """One TIFF job: straighten one image and write it. Returns its warper
+    cache record."""
+    image, record = straighten(
+        job_input["source_image_path"],
+        mask_path=job_input["mask_path"],
+        alignment_image_path=job_input.get("alignment_image_path"),
+        cached_entry=cached_entry,
+        **kwargs,
+    )
+    utils.save_images([job_output], [image], _tiff_kwargs(image))
+    return record
+
+
+def write_and_pass_records(output_files, results):
+    """Write the straightened images of results ((image, record) in the order
+    of output_files) from this process, shard by shard; yields their warper
+    cache records."""
+    writer = utils.ShardWriter(output_files)
+    for path, (image, record) in zip(output_files, results):
+        writer.add(path, image)
+        yield record
+    writer.flush()
 
 
 # ---- Warper cache ----
@@ -292,6 +299,31 @@ def write_warper_cache(path, cache):
         for key, (fingerprint, warper) in cache.items():
             pickle.dump((WARPER_CACHE_VERSION, key, fingerprint, warper), f)
     os.replace(tmp_path, path)
+
+
+def append_warper_records(cache_path, cache, records):
+    """Append each new warper to the cache file as soon as it is computed, so a
+    killed job keeps the work done so far."""
+    n_new = 0
+    try:
+        f = open(cache_path, "ab")
+    except OSError as e:
+        logging.warning(f"Cannot write warper cache {cache_path}: {e}")
+        f = None
+    try:
+        for record in records:
+            if record is None:
+                continue
+            key, fingerprint, warper = record
+            cache[key] = (fingerprint, warper)
+            if f is not None:
+                f.write(pickle.dumps((WARPER_CACHE_VERSION, key, fingerprint, warper)))
+                f.flush()
+                n_new += 1
+    finally:
+        if f is not None:
+            f.close()
+    return n_new
 
 
 def get_image(
@@ -495,6 +527,8 @@ def main(input_pickle, output_pickle, block_config, config, n_jobs):
 
     with parallel_config(backend="loky", n_jobs=n_jobs, inner_max_num_threads=1):
         if is_zarr:
+            # zarr: parallel processes only straighten; this process then
+            # writes each shard once complete (one writer per store)
             results = Parallel(return_as="generator")(
                 delayed(straighten)(
                     f["source_image_path"],
@@ -507,12 +541,13 @@ def main(input_pickle, output_pickle, block_config, config, n_jobs):
             )
             records = write_and_pass_records(output_files, results)
         else:
-            job_records = Parallel(return_as="generator_unordered")(
-                delayed(straighten_and_save)([f], [out], [entry(f)], **kwargs)
+            # TIFF: each job straightens and saves its own file
+            records = Parallel(return_as="generator_unordered")(
+                delayed(straighten_and_save)(f, out, entry(f), **kwargs)
                 for f, out in zip(input_files, output_files)
             )
-            records = (record for records in job_records for record in records)
         if not cache_warper:
+            # reading the records runs the straightening and writing (generators)
             for _ in records:
                 pass
             return
@@ -523,42 +558,6 @@ def main(input_pickle, output_pickle, block_config, config, n_jobs):
     # superseded records (e.g. after re-segmenting) only grow the file
     if n_records > 2 * len(cache):
         write_warper_cache(cache_path, cache)
-
-
-def write_and_pass_records(output_files, results):
-    """Write the straightened images of results ((image, record) in the order
-    of output_files) from this process, shard by shard; yields their warper
-    cache records."""
-    writer = utils.ShardWriter(output_files)
-    for path, (image, record) in zip(output_files, results):
-        writer.add(path, image)
-        yield record
-    writer.flush()
-
-
-def append_warper_records(cache_path, cache, records):
-    """Append each new warper to the cache file as soon as it is computed, so a
-    killed job keeps the work done so far."""
-    n_new = 0
-    try:
-        f = open(cache_path, "ab")
-    except OSError as e:
-        logging.warning(f"Cannot write warper cache {cache_path}: {e}")
-        f = None
-    try:
-        for record in records:
-            if record is None:
-                continue
-            key, fingerprint, warper = record
-            cache[key] = (fingerprint, warper)
-            if f is not None:
-                f.write(pickle.dumps((WARPER_CACHE_VERSION, key, fingerprint, warper)))
-                f.flush()
-                n_new += 1
-    finally:
-        if f is not None:
-            f.close()
-    return n_new
 
 
 if __name__ == "__main__":
